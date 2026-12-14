@@ -804,6 +804,7 @@ Timer {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.namespace: "steam-launcher"
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+            WlrLayershell.exclusionMode: ExclusionMode.Ignore
 
             anchors.top: true
             anchors.left: true
