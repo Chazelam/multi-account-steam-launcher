@@ -15,6 +15,7 @@ The first-ever login of an account still needs the Steam GUI once (with
 """
 import json
 import os
+import shlex
 import re
 import shutil
 import signal
@@ -324,6 +325,9 @@ class Steam:
 
     def launch_game(self, game_name: str) -> None:
         """Launch entry by name from steam/non_steam/proton game lists."""
+        if game_name in self.steam_games or game_name in self.non_steam_games \
+                or game_name in self.proton_games:
+            _record_recent(game_name)
         if game_name in self.steam_games:
             game = self.steam_games[game_name]
             # Cold/restarted client: game rides along in the -silent
@@ -426,6 +430,174 @@ def _hide_steam_windows(timeout: float = _HIDE_TIMEOUT) -> int:
         time.sleep(0.1)
     return 0
 
+def _ui_state_path() -> Path:
+    return Path(__file__).resolve().parent / "ui" / "state.json"
+
+def _read_ui_state() -> dict:
+    """UI prefs written by ui/state.py / launch recording."""
+    state = {"favorites": [], "recent": {}, "categories": []}
+    try:
+        data = json.loads(_ui_state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    state["favorites"] = list(data.get("favorites") or [])
+    state["recent"] = dict(data.get("recent") or {})
+    for cat in data.get("categories") or []:
+        if isinstance(cat, dict) and cat.get("name"):
+            state["categories"].append(
+                {"name": str(cat["name"]),
+                 "games": [str(g) for g in cat.get("games") or []]})
+    return state
+
+
+def _record_recent(game_name: str) -> None:
+    """Stamp a launch attempt into ui/state.json (Recent shelf ordering)."""
+    try:
+        state = _read_ui_state()
+        state["recent"][game_name] = int(time.time())
+        path = _ui_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass  # recording must never break a launch
+
+
+def _installed_games(steam_path: Path) -> dict:
+    """{appid: last_played_unix} for every installed app in any library."""
+    libs = [steam_path]
+    vdf = steam_path / "steamapps" / "libraryfolders.vdf"
+    if vdf.exists():
+        for m in re.finditer(r'"path"\s*"([^"]+)"',
+                             vdf.read_text(encoding="utf-8", errors="ignore")):
+            lib = Path(m.group(1))
+            if lib not in libs:
+                libs.append(lib)
+    installed = {}
+    for lib in libs:
+        for acf in (lib / "steamapps").glob("appmanifest_*.acf"):
+            appid = acf.stem.removeprefix("appmanifest_")
+            kv = dict(_KV_RE.findall(
+                acf.read_text(encoding="utf-8", errors="ignore")))
+            try:
+                installed[appid] = int(kv.get("LastPlayed") or 0)
+            except ValueError:
+                installed[appid] = 0
+    return installed
+
+
+
+def _icon_path(steam_path: Path, appid, compat_id):
+    """Local cover art, no network: Steam shortcut grid, else librarycache."""
+    if compat_id:
+        for ext in ("jpg", "png", "webp"):
+            hits = sorted(steam_path.glob(
+                f"userdata/*/config/grid/{compat_id}p.{ext}"))
+            if hits:
+                return str(hits[0])
+    if appid:
+        for name in ("library_600x900.jpg", "header.jpg"):
+            p = steam_path / "appcache" / "librarycache" / str(appid) / name
+            if p.exists():
+                return str(p)
+        hits = sorted((steam_path / "appcache" / "librarycache" / str(appid)).glob("*.jpg"))
+        if hits:
+            return str(hits[0])
+    return None
+
+
+def _catalog(steam) -> dict:
+    """Machine-readable accounts+games for UIs (ui/shell.qml, .desktop files).
+
+    One entry per config key: the UI launches by config key, so account
+    switching stays in launch_game() and is never duplicated/scanned around.
+    """
+    try:
+        current = steam.get_current_steam_account()
+    except Exception:
+        current = None
+    accounts = [{"id": sid, "name": cfg.get("name", sid),
+                 "current": sid == current}
+                for sid, cfg in steam.steam_accounts.items()]
+    alias = {a["id"]: a["name"] for a in accounts}
+    state = _read_ui_state()
+    favorites = set(state["favorites"])
+    installed_map = _installed_games(steam.steam_path)
+    games = []
+    for kind, table in (("steam", steam.steam_games),
+                        ("non-steam", steam.non_steam_games),
+                        ("proton", steam.proton_games)):
+        for key, g in table.items():
+            env = g.get("env") or {}
+            compat = Path(env.get("STEAM_COMPAT_DATA_PATH", "")).name
+            compat_id = compat if compat.isdigit() else None
+            appid = g.get("game_id") or compat_id
+            account_id = g.get("account_id")
+            # User-picked SteamGridDB cover (ui/sgdb.py download) wins.
+            cached = [p for p in sorted((Path(__file__).resolve().parent / "ui" / "cache").glob(f"{key}.*"))
+                      if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
+            if kind == "steam":
+                is_installed = str(appid) in installed_map
+            else:
+                is_installed = bool(g.get("dir")) and Path(g["dir"]).expanduser().is_dir()
+            try:
+                state_recent = int(state["recent"].get(key) or 0)
+            except (TypeError, ValueError):
+                state_recent = 0
+            last_played = max(installed_map.get(str(appid), 0), state_recent)
+            games.append({
+                "id": key,
+                "title": key.replace("_", " "),
+                "kind": kind,
+                "appid": str(appid) if appid else None,
+                "account_id": account_id,
+                "account": alias.get(account_id),
+                "icon": str(cached[0]) if cached else _icon_path(steam.steam_path, appid, compat_id),
+                "installed": is_installed,
+                "favorite": key in favorites,
+                "last_played": last_played,
+            })
+    return {"accounts": accounts, "current_account": current, "games": games,
+            "categories": state["categories"]}
+
+
+def _write_desktop_files(catalog: dict, out_dir: Path) -> list:
+    """One .desktop per game, Exec via this script (account switch included).
+
+    Any app launcher (fuzzel, walker, rofi, Noctalia) can then launch games;
+    Steam's own .desktop files (steam://rungameid) cannot switch accounts.
+    Stale files from a previous run (same prefix) are removed.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    launcher = str(Path(__file__).resolve())
+    written = []
+    for g in catalog["games"]:
+        if not g.get("installed", True):
+            continue
+        comment = g["kind"] + (f" · account {g['account']}"
+                                if g["account"] else "")
+        text = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            f"Name={g['title']}\n"
+            f"Comment={comment}\n"
+            f"Exec={shlex.quote(launcher)} {shlex.quote(g['id'])}\n"
+            f"Icon={g['icon'] or 'applications-games'}\n"
+            "Terminal=false\n"
+            "Categories=Game;\n"
+        )
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", g["id"])
+        path = out_dir / f"multi-account-steam-{safe}.desktop"
+        path.write_text(text, encoding="utf-8")
+        written.append(path)
+    for stale in out_dir.glob("multi-account-steam-*.desktop"):
+        if stale not in written:
+            stale.unlink()
+    return written
+
 
 def _main(argv) -> int:
     if len(argv) == 2 and argv[1] == "--hide-steam-windows":
@@ -437,6 +609,17 @@ def _main(argv) -> int:
     steam = Steam(steam_path=steam_path, steam_accounts=steam_accounts,
                   steam_games=steam_games, non_steam_games=non_steam_games,
                   proton_games=proton_games)
+
+    if len(argv) == 3 and argv[1] == "--list" and argv[2] == "--json":
+        print(json.dumps(_catalog(steam), indent=2, ensure_ascii=False))
+        return 0
+
+    if argv[1:2] == ["--write-desktop"] and len(argv) <= 3:
+        out = (Path(argv[2]).expanduser() if len(argv) == 3
+               else Path.home() / ".local" / "share" / "applications")
+        for path in _write_desktop_files(_catalog(steam), out):
+            print(path)
+        return 0
 
     if len(argv) == 2 and argv[1] == "--list":
         current = steam.get_current_steam_account()
@@ -457,7 +640,7 @@ def _main(argv) -> int:
         return 0
 
     if len(argv) != 2:
-        print("Usage: steam.py <GameName> | --switch <account> | --list")
+        print("Usage: steam.py <GameName> | --switch <account> | --list [--json] | --write-desktop [dir]")
         return 1
     steam.launch_game(argv[1])
     return 0
