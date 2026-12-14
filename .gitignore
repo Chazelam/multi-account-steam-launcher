@@ -3,3 +3,7 @@ __pycache__/
 .venv/
 venv/
 config.py
+ui/cache/
+ui/sgdb.key
+ui/state.json
+ui/keys.json

@@ -1,0 +1,20 @@
+{
+  "keyboard": {
+    "favorite": "Alt+F",
+    "categories": "Alt+A",
+    "newCategory": "Alt+N",
+    "covers": ["Ctrl+C", "F2"],
+    "filterAccount": "Tab",
+    "close": "Escape",
+    "confirm": "Return",
+    "deleteCategory": ["Delete", "Backspace"]
+  },
+  "gamepad": {
+    "confirm": "A",
+    "back": "B",
+    "favorite": "Y",
+    "covers": ["LB+Y", "LB+X"],
+    "categories": "Start",
+    "launch": ["Home+A", "Start+A"]
+  }
+}

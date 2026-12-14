@@ -7,9 +7,9 @@ CLI: account switching, launching a game without showing the Steam window,
 launching non-Steam games via Proton under a bound account, and launching
 Proton-only games without Steam.
 
-There is no GUI. The interface currently is the CLI and the `Steam` class in
-`steam.py`; a future UI calls the same CLI/class and does not duplicate
-launch logic.
+The CLI and the `Steam` class in `steam.py` are the core. On top of them sit
+a minimal own UI in `ui/` (one Quickshell file) and a `.desktop` generator;
+both call the same CLI/class and do not duplicate launch logic.
 
 ## Requirements
 
@@ -55,6 +55,8 @@ Game names are config keys (e.g. `Elden_Ring`), not Steam display names.
 python3 steam.py <GameName>           # launch a game by name from config.py
 python3 steam.py --switch <account>   # open Steam under this account, no game
 python3 steam.py --list               # accounts and games from the config, current account marked
+python3 steam.py --list --json        # same catalog machine-readable: accounts, games, account, icon
+python3 steam.py --write-desktop [dir]  # one .desktop per game (default ~/.local/share/applications)
 ```
 
 The account identifier for `--switch` may be any of: SteamID64, an alias
@@ -68,7 +70,64 @@ Examples:
 ./steam.py --switch main
 ./steam.py Elden_Ring
 ./steam.py Arknights          # Proton game: Steam is not started
+
 ```
+### Own launcher (`ui/`, optional)
+
+Needs only an installed Quickshell (plus Python `evdev` for the gamepad).
+Network is only needed for the optional SteamGridDB cover picker (below).
+
+```bash
+./ui/toggle.sh   # daemon starts hidden, SUPER+G shows/hides (IPC toggle/open)
+```
+
+Hyprland bind: `command("G", "/path/to/repo/ui/toggle.sh")`. The game catalog
+comes from `steam.py --list --json` on every show, covers from the local
+Steam cache (`librarycache`/`userdata/.../grid`), launching via
+`steam.py <key>` — so the account switch always happens in
+The catalog shows installed games only (Steam: `appmanifest` in any
+library; others: the config `dir`); not-installed games are hidden (count
+Steam-like: a Favorites shelf, then one shelf per user category, then All
+games (most recently played first: `LastPlayed` from the manifest or the
+`launch_game` stamp in `ui/state.json`); each shelf scrolls horizontally.
+Keys: arrows navigate (←/→ walk the flat shelf list, ↑/↓ move between
+shelves keeping the column), Enter launches, typing searches, Tab filters
+by account, Alt+F toggles favorite (★ badge), Alt+A opens the game's
+categories picker (Enter assigns/removes, Del deletes a category), Alt+N
+creates a category (name dialog), Ctrl+C/F2 picks a cover, Esc closes.
+Shortcuts match physical evdev scan codes, so they work under a non-Latin
+layout (Alt+F is "а" in RU). Double-click also launches. The selected card
+is enlarged and highlighted (animated); appearance parameters
+(`selectedScale`, `selectedBorder`, `animMs`, `cardW`/`cardH`/`cardGap`) live
+in a block at the top of `ui/shell.qml`. Every keyboard key and gamepad
+button is configurable in `ui/keys.json` (gitignored; absent file falls back
+to `ui/keys.example.json`): keyboard `"Alt+F"`, `"Ctrl+C"`, `"F2"`, gamepad
+one button `"A"` or a chord `"LB+Y"`/`"Home+A"` (names: A B X Y LB RB LT RT
+Start Select Home). Gamepad (evdev, `ui/gamepad.py`): d-pad/stick navigate,
+A launches the selected game, B back, Y favorite, LB+Y covers, Start
+categories, Home+A or Start+A opens/closes the launcher menu (never launches
+a game directly). Home sends `KEY_HOMEPAGE` on some pads, `BTN_MODE` on
+others -- `gamepad.py` accepts both; a chord fires once per hold and
+unconfigured button combos are ignored.
+Favorites, categories and last launches live in `ui/state.json` (via
+`ui/state.py`); the catalog exposes them as `favorite`/`last_played`/
+`categories` in `--list --json`.
+
+The backdrop is blurred by Hyprland: `decoration.blur` must be enabled and
+a layerrule `hl.layer_rule({ name = "steam-launcher-blur", match =
+{ namespace = "steam-launcher" }, blur = true, ignore_alpha = 0.2 })` must
+match the panel (namespace set via `WlrLayershell.namespace` in
+`ui/shell.qml`).
+
+SteamGridDB covers: put your key in `ui/sgdb.key` (gitignored) or set env
+`STEAMGRIDDB_API_KEY`. Ctrl+C/F2 on a game opens the variant picker; Enter
+prefers over the Steam cache. The picker's last two tiles import your own
+image by URL or local file (`sgdb.py save-url|save-file`). Without a key
+the picker shows the error (import still works).
+
+Quickshell-free alternative — `--write-desktop`: entries whose `Exec` goes
+through `steam.py` work in any launcher (fuzzel, walker, rofi, Noctalia).
+Steam's own `.desktop` files (`steam://rungameid`) do not switch accounts.
 
 Exit code: `0` on success, `1` on a wrong number of arguments (usage is
 printed). Launch failures are Python exceptions with a traceback and a
